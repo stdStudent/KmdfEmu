@@ -1,0 +1,62 @@
+;
+; KmdfEmu.inf
+;
+
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = System ; TODO: specify appropriate Class
+ClassGuid   = {4d36e97d-e325-11ce-bfc1-08002be10318} ; TODO: specify appropriate ClassGuid
+Provider    = %ManufacturerName%
+CatalogFile = KmdfEmu.cat
+DriverVer   = ; TODO: set DriverVer in stampinf property pages
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %DiskName%,,,""
+
+[SourceDisksFiles]
+KmdfEmu.sys = 1,,
+
+;*****************************************
+; Install Section
+;*****************************************
+
+[Manufacturer]
+%ManufacturerName% = Standard,NT$ARCH$.10.0...16299 ; %13% support introduced in build 16299
+
+[Standard.NT$ARCH$.10.0...16299]
+%KmdfEmu.DeviceDesc% = KmdfEmu_Device, Root\KmdfEmu ; TODO: edit hw-id
+
+[KmdfEmu_Device.NT]
+CopyFiles = File_Copy
+
+[File_Copy]
+KmdfEmu.sys
+
+;-------------- Service installation
+[KmdfEmu_Device.NT.Services]
+AddService = KmdfEmu,%SPSVCINST_ASSOCSERVICE%, KmdfEmu_Service_Inst
+
+; -------------- KmdfEmu driver install sections
+[KmdfEmu_Service_Inst]
+DisplayName    = %KmdfEmu.SVCDESC%
+ServiceType    = 1               ; SERVICE_KERNEL_DRIVER
+StartType      = 3               ; SERVICE_DEMAND_START
+ErrorControl   = 1               ; SERVICE_ERROR_NORMAL
+ServiceBinary  = %13%\KmdfEmu.sys
+
+[KmdfEmu_Device.NT.Wdf]
+KmdfService = KmdfEmu, KmdfEmu_wdfsect
+
+[KmdfEmu_wdfsect]
+KmdfLibraryVersion = $KMDFVERSION$
+
+[Strings]
+SPSVCINST_ASSOCSERVICE = 0x00000002
+ManufacturerName = "KmdfEmu Inc." ;TODO: Replace with your manufacturer name
+DiskName = "KmdfEmu Installation Disk"
+KmdfEmu.DeviceDesc = "KmdfEmu Device"
+KmdfEmu.SVCDESC = "KmdfEmu Service"
