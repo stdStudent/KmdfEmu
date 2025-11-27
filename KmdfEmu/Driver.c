@@ -38,8 +38,11 @@ DriverEntry(
     WDF_DRIVER_CONFIG config;
 
     KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "KmdfHelloWorld: DriverEntry\n"));
+    KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "DriverEntry: DriverObject=0x%p RegistryPath=0x%p\n", DriverObject, RegistryPath));
 
     WDF_DRIVER_CONFIG_INIT(&config, KmdfHelloWorldEvtDeviceAdd);
+
+    KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "DriverEntry: WDF_DRIVER_CONFIG initialized\n"));
 
     status = WdfDriverCreate(DriverObject,
         RegistryPath,
@@ -47,6 +50,13 @@ DriverEntry(
         &config,
         WDF_NO_HANDLE
     );
+
+    if (!NT_SUCCESS(status)) {
+        KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "DriverEntry: WdfDriverCreate failed: 0x%x\n", status));
+    } else {
+        KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "DriverEntry: WdfDriverCreate succeeded\n"));
+    }
+
     return status;
 }
 
@@ -70,9 +80,11 @@ KmdfHelloWorldEvtDeviceAdd(
     UNICODE_STRING symbolicLink;
 
     KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "KmdfHelloWorld: KmdfHelloWorldEvtDeviceAdd\n"));
+    KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "EvtDeviceAdd: DeviceInit=0x%p\n", DeviceInit));
 
     // Set device name
     RtlInitUnicodeString(&deviceName, L"\\Device\\KmdfEmu");
+    KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "EvtDeviceAdd: DeviceName=%wZ\n", &deviceName));
     status = WdfDeviceInitAssignName(DeviceInit, &deviceName);
     if (!NT_SUCCESS(status)) {
         KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "WdfDeviceInitAssignName failed: 0x%x\n", status));
@@ -87,6 +99,8 @@ KmdfHelloWorldEvtDeviceAdd(
         WDF_NO_EVENT_CALLBACK // Cleanup
     );
 
+    KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "EvtDeviceAdd: File object config initialized\n"));
+
     WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&fileAttributes, FILE_CONTEXT);
     fileAttributes.SynchronizationScope = WdfSynchronizationScopeNone;
 
@@ -95,6 +109,8 @@ KmdfHelloWorldEvtDeviceAdd(
         &fileConfig,
         &fileAttributes
     );
+
+    KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "EvtDeviceAdd: File object config set on DeviceInit\n"));
 
     // Initialize device attributes with context
     WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&deviceAttributes, DEVICE_CONTEXT);
@@ -106,11 +122,14 @@ KmdfHelloWorldEvtDeviceAdd(
         return status;
     }
 
+    KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "WdfDeviceCreate succeeded: hDevice=0x%p\n", hDevice));
+
     deviceContext = DeviceGetContext(hDevice);
     deviceContext->Device = hDevice;
 
     // Create symbolic link
     RtlInitUnicodeString(&symbolicLink, L"\\DosDevices\\Driver");
+    KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "EvtDeviceAdd: SymbolicLink=%wZ\n", &symbolicLink));
     status = WdfDeviceCreateSymbolicLink(hDevice, &symbolicLink);
     if (!NT_SUCCESS(status)) {
         KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "WdfDeviceCreateSymbolicLink failed: 0x%x\n", status));
@@ -126,11 +145,15 @@ KmdfHelloWorldEvtDeviceAdd(
     queueConfig.EvtIoWrite = EvtIoWrite;
     queueConfig.EvtIoDeviceControl = EvtIoDeviceControl;
 
+    KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "EvtDeviceAdd: Queue config set (Read=%p Write=%p Ioctl=%p)\n", EvtIoRead, EvtIoWrite, EvtIoDeviceControl));
+
     status = WdfIoQueueCreate(hDevice, &queueConfig, WDF_NO_OBJECT_ATTRIBUTES, &queue);
     if (!NT_SUCCESS(status)) {
         KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "WdfIoQueueCreate failed: 0x%x\n", status));
         return status;
     }
+
+    KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "WdfIoQueueCreate succeeded: queue=0x%p\n", queue));
 
     KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "Device initialized successfully\n"));
 
@@ -158,23 +181,33 @@ EvtDeviceFileCreate(
     fileContext = FileGetContext(FileObject);
     fileName = WdfFileObjectGetFileName(FileObject);
 
+    KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "EvtDeviceFileCreate: Enter\n"));
+    KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "EvtDeviceFileCreate: FileObject=0x%p FileContext=0x%p\n", FileObject, fileContext));
     KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "EvtDeviceFileCreate: File = %wZ\n", fileName));
 
     // Build full path: TARGET_DIRECTORY + fileName
     RtlZeroMemory(fullPath, sizeof(fullPath));
+    KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "EvtDeviceFileCreate: Cleared fullPath buffer\n"));
     RtlStringCchCopyW(fullPath, sizeof(fullPath) / sizeof(WCHAR), TARGET_DIRECTORY);
+    KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "EvtDeviceFileCreate: Copied TARGET_DIRECTORY=%ws\n", TARGET_DIRECTORY));
 
     if (fileName && fileName->Length > 0) {
         // Skip leading backslash if present
         PWCHAR nameStart = fileName->Buffer;
         USHORT nameLength = fileName->Length;
         
+        KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "EvtDeviceFileCreate: Original fileName Buffer=0x%p Length=%u\n", fileName->Buffer, fileName->Length));
+        
         if (nameLength >= sizeof(WCHAR) && nameStart[0] == L'\\') {
             nameStart++;
             nameLength -= sizeof(WCHAR);
+            KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "EvtDeviceFileCreate: Stripped leading backslash\n"));
         }
 
         RtlStringCchCatNW(fullPath, sizeof(fullPath) / sizeof(WCHAR), nameStart, nameLength / sizeof(WCHAR));
+        KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "EvtDeviceFileCreate: Appended name to fullPath\n"));
+    } else {
+        KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "EvtDeviceFileCreate: No fileName provided\n"));
     }
 
     RtlInitUnicodeString(&fullPathStr, fullPath);
@@ -204,6 +237,8 @@ EvtDeviceFileCreate(
         0
     );
 
+    KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "ZwCreateFile returned status=0x%x fileHandle=0x%p ioStatus.Information=%llu\n", status, fileHandle, (ULONGLONG)ioStatus.Information));
+
     if (NT_SUCCESS(status)) {
         fileContext->FileHandle = fileHandle;
         
@@ -214,6 +249,9 @@ EvtDeviceFileCreate(
         
         if (fileContext->FileName.Buffer) {
             RtlCopyUnicodeString(&fileContext->FileName, &fullPathStr);
+            KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "EvtDeviceFileCreate: Stored FileName Buffer=0x%p Length=%u\n", fileContext->FileName.Buffer, fileContext->FileName.Length));
+        } else {
+            KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "EvtDeviceFileCreate: Failed to allocate memory for FileName\n"));
         }
 
         KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "File opened successfully, handle = 0x%p\n", fileHandle));
@@ -222,6 +260,7 @@ EvtDeviceFileCreate(
         fileContext->FileHandle = NULL;
     }
 
+    KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "EvtDeviceFileCreate: Completing request with status=0x%x\n", status));
     WdfRequestComplete(Request, status);
 }
 
@@ -232,16 +271,24 @@ EvtFileClose(
 {
     PFILE_CONTEXT fileContext = FileGetContext(FileObject);
 
-    KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "EvtFileClose\n"));
+    KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "EvtFileClose: Enter FileObject=0x%p FileContext=0x%p\n", FileObject, fileContext));
 
     if (fileContext->FileHandle) {
+        KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "EvtFileClose: Closing handle 0x%p\n", fileContext->FileHandle));
         ZwClose(fileContext->FileHandle);
         fileContext->FileHandle = NULL;
+    } else {
+        KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "EvtFileClose: No handle to close\n"));
     }
 
     if (fileContext->FileName.Buffer) {
+        KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "EvtFileClose: Freeing FileName Buffer=0x%p Length=%u\n", fileContext->FileName.Buffer, fileContext->FileName.Length));
         ExFreePoolWithTag(fileContext->FileName.Buffer, 'eliF');
         fileContext->FileName.Buffer = NULL;
+        fileContext->FileName.Length = 0;
+        fileContext->FileName.MaximumLength = 0;
+    } else {
+        KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "EvtFileClose: No FileName buffer to free\n"));
     }
 }
 
@@ -261,6 +308,8 @@ EvtIoRead(
     size_t bufferSize;
     IO_STATUS_BLOCK ioStatus;
     LARGE_INTEGER byteOffset;
+
+    KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "EvtIoRead: Enter Request=0x%p Length=%llu\n", Request, (ULONGLONG)Length));
 
     fileObject = WdfRequestGetFileObject(Request);
     if (!fileObject) {
@@ -289,7 +338,7 @@ EvtIoRead(
     WdfRequestGetParameters(Request, &params);
     byteOffset.QuadPart = params.Parameters.Read.DeviceOffset;
 
-    KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "EvtIoRead: Length = %llu, Offset = %lld\n", (ULONGLONG)Length, byteOffset.QuadPart));
+    KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "EvtIoRead: Length = %llu, Offset = %lld, bufferSize=%llu\n", (ULONGLONG)Length, byteOffset.QuadPart, (ULONGLONG)bufferSize));
 
     status = ZwReadFile(
         fileContext->FileHandle,
@@ -302,6 +351,8 @@ EvtIoRead(
         &byteOffset,
         NULL
     );
+
+    KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "ZwReadFile returned status=0x%x ioStatus.Information=%llu\n", status, (ULONGLONG)ioStatus.Information));
 
     if (NT_SUCCESS(status)) {
         KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "Read %llu bytes\n", (ULONGLONG)ioStatus.Information));
@@ -328,6 +379,8 @@ EvtIoWrite(
     size_t bufferSize;
     IO_STATUS_BLOCK ioStatus;
     LARGE_INTEGER byteOffset;
+
+    KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "EvtIoWrite: Enter Request=0x%p Length=%llu\n", Request, (ULONGLONG)Length));
 
     fileObject = WdfRequestGetFileObject(Request);
     if (!fileObject) {
@@ -356,7 +409,7 @@ EvtIoWrite(
     WdfRequestGetParameters(Request, &params);
     byteOffset.QuadPart = params.Parameters.Write.DeviceOffset;
 
-    KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "EvtIoWrite: Length = %llu, Offset = %lld\n", (ULONGLONG)Length, byteOffset.QuadPart));
+    KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "EvtIoWrite: Length = %llu, Offset = %lld, bufferSize=%llu\n", (ULONGLONG)Length, byteOffset.QuadPart, (ULONGLONG)bufferSize));
 
     status = ZwWriteFile(
         fileContext->FileHandle,
@@ -369,6 +422,8 @@ EvtIoWrite(
         &byteOffset,
         NULL
     );
+
+    KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "ZwWriteFile returned status=0x%x ioStatus.Information=%llu\n", status, (ULONGLONG)ioStatus.Information));
 
     if (NT_SUCCESS(status)) {
         KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "Wrote %llu bytes\n", (ULONGLONG)ioStatus.Information));
@@ -393,8 +448,9 @@ EvtIoDeviceControl(
     UNREFERENCED_PARAMETER(InputBufferLength);
     UNREFERENCED_PARAMETER(IoControlCode);
 
-    KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "EvtIoDeviceControl: IOCTL = 0x%x\n", IoControlCode));
+    KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "EvtIoDeviceControl: Enter Request=0x%p IoControlCode=0x%x OutputLen=%llu InputLen=%llu\n", Request, IoControlCode, (ULONGLONG)OutputBufferLength, (ULONGLONG)InputBufferLength));
 
     // Handle device control codes if needed
+    KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "EvtIoDeviceControl: IOCTL = 0x%x not supported\n", IoControlCode));
     WdfRequestComplete(Request, STATUS_NOT_SUPPORTED);
 }
