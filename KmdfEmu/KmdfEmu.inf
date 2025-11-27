@@ -4,11 +4,11 @@
 
 [Version]
 Signature   = "$WINDOWS NT$"
-Class       = System ; TODO: specify appropriate Class
-ClassGuid   = {4d36e97d-e325-11ce-bfc1-08002be10318} ; TODO: specify appropriate ClassGuid
+Class       = System
+ClassGuid   = {4d36e97d-e325-11ce-bfc1-08002be10318}
 Provider    = %ManufacturerName%
 CatalogFile = KmdfEmu.cat
-DriverVer   = ; TODO: set DriverVer in stampinf property pages
+DriverVer   = 
 PnpLockdown = 1
 
 [DestinationDirs]
@@ -25,10 +25,10 @@ KmdfEmu.sys = 1,,
 ;*****************************************
 
 [Manufacturer]
-%ManufacturerName% = Standard,NT$ARCH$.10.0...16299 ; %13% support introduced in build 16299
+%ManufacturerName% = Standard,NT$ARCH$.10.0...16299
 
 [Standard.NT$ARCH$.10.0...16299]
-%KmdfEmu.DeviceDesc% = KmdfEmu_Device, Root\KmdfEmu ; TODO: edit hw-id
+%KmdfEmu.DeviceDesc% = KmdfEmu_Device, Root\KmdfEmu
 
 [KmdfEmu_Device.NT]
 CopyFiles = File_Copy
@@ -56,7 +56,7 @@ KmdfLibraryVersion = $KMDFVERSION$
 
 [Strings]
 SPSVCINST_ASSOCSERVICE = 0x00000002
-ManufacturerName = "KmdfEmu Inc." ;TODO: Replace with your manufacturer name
+ManufacturerName = "KmdfEmu Inc."
 DiskName = "KmdfEmu Installation Disk"
-KmdfEmu.DeviceDesc = "KmdfEmu Device"
-KmdfEmu.SVCDESC = "KmdfEmu Service"
+KmdfEmu.DeviceDesc = "KmdfEmu Directory Redirection Device"
+KmdfEmu.SVCDESC = "KmdfEmu Directory Redirection Service"
