@@ -9,6 +9,7 @@ EVT_WDF_FILE_CLOSE EvtFileClose;
 EVT_WDF_IO_QUEUE_IO_READ EvtIoRead;
 EVT_WDF_IO_QUEUE_IO_WRITE EvtIoWrite;
 EVT_WDF_IO_QUEUE_IO_DEVICE_CONTROL EvtIoDeviceControl;
+EVT_WDFDEVICE_WDM_IRP_PREPROCESS PreprocessIrpFileInfo;
 
 // Target directory for redirection (e.g., \??\C:\)
 #define TARGET_DIRECTORY L"\\??\\C:\\"
@@ -24,6 +25,7 @@ WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(DEVICE_CONTEXT, DeviceGetContext)
 typedef struct _FILE_CONTEXT {
     HANDLE FileHandle;
     UNICODE_STRING FileName;
+    BOOLEAN IsDirectory;
 } FILE_CONTEXT, *PFILE_CONTEXT;
 
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(FILE_CONTEXT, FileGetContext)
@@ -91,6 +93,31 @@ KmdfHelloWorldEvtDeviceAdd(
         return status;
     }
 
+    // Prefer buffered I/O for typical user-mode clients
+    WdfDeviceInitSetIoType(DeviceInit, WdfDeviceIoBuffered);
+
+    // Preprocess file information IRPs so we can query/set attributes and sizes
+    status = WdfDeviceInitAssignWdmIrpPreprocessCallback(
+        DeviceInit,
+        PreprocessIrpFileInfo,
+        IRP_MJ_QUERY_INFORMATION,
+        NULL,
+        0);
+    if (!NT_SUCCESS(status)) {
+        KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "Assign preprocess for QUERY_INFORMATION failed: 0x%x\n", status));
+        return status;
+    }
+    status = WdfDeviceInitAssignWdmIrpPreprocessCallback(
+        DeviceInit,
+        PreprocessIrpFileInfo,
+        IRP_MJ_SET_INFORMATION,
+        NULL,
+        0);
+    if (!NT_SUCCESS(status)) {
+        KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "Assign preprocess for SET_INFORMATION failed: 0x%x\n", status));
+        return status;
+    }
+
     // Configure file object handling
     WDF_FILEOBJECT_CONFIG_INIT(
         &fileConfig,
@@ -127,8 +154,8 @@ KmdfHelloWorldEvtDeviceAdd(
     deviceContext = DeviceGetContext(hDevice);
     deviceContext->Device = hDevice;
 
-    // Create symbolic link
-    RtlInitUnicodeString(&symbolicLink, L"\\DosDevices\\Driver");
+    // Create symbolic link in the global DOS devices namespace
+    RtlInitUnicodeString(&symbolicLink, L"\\??\\Driver");
     KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "EvtDeviceAdd: SymbolicLink=%wZ\n", &symbolicLink));
     status = WdfDeviceCreateSymbolicLink(hDevice, &symbolicLink);
     if (!NT_SUCCESS(status)) {
@@ -136,7 +163,7 @@ KmdfHelloWorldEvtDeviceAdd(
         return status;
     }
 
-    KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "Symbolic link created: \\DosDevices\\Driver\n"));
+    KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "Symbolic link created: \\??\\Driver\n"));
 
     // Configure I/O queue
     WDF_IO_QUEUE_CONFIG_INIT_DEFAULT_QUEUE(&queueConfig, WdfIoQueueDispatchSequential);
@@ -239,6 +266,28 @@ EvtDeviceFileCreate(
 
     KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "ZwCreateFile returned status=0x%x fileHandle=0x%p ioStatus.Information=%llu\n", status, fileHandle, (ULONGLONG)ioStatus.Information));
 
+    if (!NT_SUCCESS(status)) {
+        KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "ZwCreateFile failed: 0x%x\n", status));
+    }
+
+    // If open succeeded, query whether the target is a directory
+    if (NT_SUCCESS(status)) {
+        IO_STATUS_BLOCK queryStatus = {0};
+        FILE_BASIC_INFORMATION basicInfo = {0};
+        NTSTATUS qstatus = ZwQueryInformationFile(fileHandle, &queryStatus, &basicInfo, sizeof(basicInfo), FileBasicInformation);
+        if (NT_SUCCESS(qstatus)) {
+            if (basicInfo.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+                KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "ZwQueryInformationFile: opened path is a directory\n"));
+                fileContext->IsDirectory = TRUE;
+            } else {
+                fileContext->IsDirectory = FALSE;
+            }
+        } else {
+            KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "ZwQueryInformationFile failed: 0x%x\n", qstatus));
+            fileContext->IsDirectory = FALSE;
+        }
+    }
+
     if (NT_SUCCESS(status)) {
         fileContext->FileHandle = fileHandle;
         
@@ -252,6 +301,16 @@ EvtDeviceFileCreate(
             KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "EvtDeviceFileCreate: Stored FileName Buffer=0x%p Length=%u\n", fileContext->FileName.Buffer, fileContext->FileName.Length));
         } else {
             KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "EvtDeviceFileCreate: Failed to allocate memory for FileName\n"));
+        }
+
+        // Attach our FILE_CONTEXT to the WDM FILE_OBJECT for preprocess IRPs
+        {
+            PFILE_OBJECT wdmFileObject = WdfFileObjectWdmGetFileObject(FileObject);
+            KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "EvtDeviceFileCreate: WDM FILE_OBJECT=0x%p\n", wdmFileObject));
+            if (wdmFileObject) {
+                wdmFileObject->FsContext = fileContext;
+                KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "EvtDeviceFileCreate: Set FsContext to FILE_CONTEXT=0x%p\n", fileContext));
+            }
         }
 
         KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "File opened successfully, handle = 0x%p\n", fileHandle));
@@ -292,6 +351,86 @@ EvtFileClose(
     }
 }
 
+// Preprocess handler for file information IRPs
+NTSTATUS
+PreprocessIrpFileInfo(
+    _In_ WDFDEVICE Device,
+    _Inout_ PIRP Irp
+)
+{
+    UNREFERENCED_PARAMETER(Device);
+
+    PIO_STACK_LOCATION stack = IoGetCurrentIrpStackLocation(Irp);
+    NTSTATUS status = STATUS_INVALID_DEVICE_REQUEST;
+    IO_STATUS_BLOCK ioStatus = {0};
+
+    KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "PreprocessIrpFileInfo: Enter Irp=0x%p\n", Irp));
+
+    if (!stack || !stack->FileObject) {
+        KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "PreprocessIrpFileInfo: Missing stack or FileObject\n"));
+        Irp->IoStatus.Status = STATUS_INVALID_PARAMETER;
+        Irp->IoStatus.Information = 0;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "PreprocessIrpFileInfo: MajorFunction=0x%x\n", stack->MajorFunction));
+
+    PFILE_CONTEXT fileContext = (PFILE_CONTEXT)stack->FileObject->FsContext;
+    KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "PreprocessIrpFileInfo: FileObject=0x%p FsContext=0x%p\n", stack->FileObject, fileContext));
+
+    if (!fileContext || !fileContext->FileHandle) {
+        KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "PreprocessIrpFileInfo: Invalid FILE_CONTEXT or handle\n"));
+        Irp->IoStatus.Status = STATUS_INVALID_HANDLE;
+        Irp->IoStatus.Information = 0;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return STATUS_INVALID_HANDLE;
+    }
+
+    switch (stack->MajorFunction) {
+    case IRP_MJ_QUERY_INFORMATION:
+    {
+        KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "PreprocessIrpFileInfo: QUERY_INFORMATION Length=%lu Class=%u\n", stack->Parameters.QueryFile.Length, stack->Parameters.QueryFile.FileInformationClass));
+        if (!Irp->AssociatedIrp.SystemBuffer) {
+            status = STATUS_INVALID_PARAMETER;
+            break;
+        }
+        status = ZwQueryInformationFile(
+            fileContext->FileHandle,
+            &ioStatus,
+            Irp->AssociatedIrp.SystemBuffer,
+            stack->Parameters.QueryFile.Length,
+            stack->Parameters.QueryFile.FileInformationClass);
+        break;
+    }
+    case IRP_MJ_SET_INFORMATION:
+    {
+        KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "PreprocessIrpFileInfo: SET_INFORMATION Length=%lu Class=%u\n", stack->Parameters.SetFile.Length, stack->Parameters.SetFile.FileInformationClass));
+        if (!Irp->AssociatedIrp.SystemBuffer) {
+            status = STATUS_INVALID_PARAMETER;
+            break;
+        }
+        status = ZwSetInformationFile(
+            fileContext->FileHandle,
+            &ioStatus,
+            Irp->AssociatedIrp.SystemBuffer,
+            stack->Parameters.SetFile.Length,
+            stack->Parameters.SetFile.FileInformationClass);
+        break;
+    }
+    default:
+        status = STATUS_INVALID_DEVICE_REQUEST;
+        break;
+    }
+
+    KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "PreprocessIrpFileInfo: Completing Irp status=0x%x info=%llu\n", status, (ULONGLONG)ioStatus.Information));
+
+    Irp->IoStatus.Status = status;
+    Irp->IoStatus.Information = NT_SUCCESS(status) ? ioStatus.Information : 0;
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+    return status;
+}
+
 VOID
 EvtIoRead(
     _In_ WDFQUEUE Queue,
@@ -321,6 +460,12 @@ EvtIoRead(
     fileContext = FileGetContext(fileObject);
     if (!fileContext->FileHandle) {
         KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "EvtIoRead: No file handle\n"));
+        WdfRequestComplete(Request, STATUS_INVALID_HANDLE);
+        return;
+    }
+
+    if (fileContext->IsDirectory) {
+        KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "EvtIoRead: Attempt to read from a directory handle denied\n"));
         WdfRequestComplete(Request, STATUS_INVALID_HANDLE);
         return;
     }
@@ -392,6 +537,12 @@ EvtIoWrite(
     fileContext = FileGetContext(fileObject);
     if (!fileContext->FileHandle) {
         KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "EvtIoWrite: No file handle\n"));
+        WdfRequestComplete(Request, STATUS_INVALID_HANDLE);
+        return;
+    }
+
+    if (fileContext->IsDirectory) {
+        KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "EvtIoWrite: Attempt to write to a directory handle denied\n"));
         WdfRequestComplete(Request, STATUS_INVALID_HANDLE);
         return;
     }
